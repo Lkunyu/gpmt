@@ -1,0 +1,26 @@
+# CMake output directory
+build/
+
+# ROOT simulation output files
+*.root
+*.png
+*.pdf
+*.eps
+
+# Editor and OS specific files
+.vscode/
+.DS_Store
+*.swp
+
+# Compiled objects and executables (if built outside build/)
+*.o
+*.so
+*.dylib
+my_app
+
+# Heavy data files (COMSOL mesh/field or large text files if you want to avoid pushing them)
+# Uncomment these if you don't want them in git:
+*.mphtxt
+*.txt
+*.dat
+# IonMobility_*.txt
