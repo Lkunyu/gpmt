@@ -10,11 +10,13 @@
 #include "Garfield/ViewField.hh"
 #include "Garfield/ViewDrift.hh"
 #include "Garfield/FundamentalConstants.hh"
+#include "Garfield/Random.hh"
 #include "TCanvas.h"
 #include "TFile.h"
 #include "TROOT.h"
 #include "TTree.h"
 #include "TVector3.h"
+#include "DetectorParams.h"
 using namespace Garfield;
 
 int main(int argc, char *argv[])
@@ -31,7 +33,7 @@ int main(int argc, char *argv[])
 
     // 加载氩离子在氩气中的迁移率数据文件
     // 本地（build目录或工作目录）必须存在 IonMobility文件
-    gas.LoadIonMobility("IonMobility_Ne+_Ne.txt");
+    gas.LoadIonMobility("../IonMobility_Ne+_Ne.txt");
 
     // 如果模拟氩气，通常需要考虑 Penning 效应以获得准确的增益
     gas.EnablePenningTransfer(0.4, 0.0, "ne");
@@ -51,8 +53,8 @@ int main(int argc, char *argv[])
     cmp.EnablePeriodicityY();
     cmp.PrintRange();
 
-    double xmin = 0., ymin = 0., zmin = 0.;
-    double xmax = 0.005, ymax = 0.005, zmax = 0.636;
+    double xmin = 0., ymin = 0., zmin = DetParams::z_min;
+    double xmax = DetParams::pitch, ymax = DetParams::pitch, zmax = DetParams::z_max;
     // cmp.GetBoundingBox(xmin, ymin, zmin, xmax, ymax, zmax);
 
     // 将气体介质与 COMSOL 中的气体域(域索引可能从 0 开始) 关联起来
@@ -65,13 +67,13 @@ int main(int argc, char *argv[])
     Sensor sensor;
     sensor.AddComponent(&cmp);
     // 传感器范围稍大于你的几何体尺寸即可
-    sensor.SetArea(-5, -5, -1, 5, 5, 2);
+    sensor.SetArea(-5, -5, DetParams::z_min - 1, 5, 5, DetParams::z_max + 1);
     
     // =========================================================
     // 磁场配置 (易于修改)
     // =========================================================
     // 磁场大小 (Tesla)，默认 0.1 T
-    double B_magnitude = 0.1;
+    double B_magnitude = 1;
     // 磁场方向，默认垂直于电场(z轴)，指向x方向
     TVector3 B_dir(1.0, 0.0, 0.0);
     B_dir = B_dir.Unit() * B_magnitude;
@@ -82,6 +84,8 @@ int main(int argc, char *argv[])
     // =========================================================
     AvalancheMicroscopic aval;
     aval.SetSensor(&sensor);
+    // 开启调试模式以打印出界或错误的具体原因
+    // aval.EnableDebugging();
     
     AvalancheMC driftIon;
     driftIon.SetSensor(&sensor);
@@ -169,10 +173,10 @@ int main(int argc, char *argv[])
     // =========================================================
     // 6. 多次投点模拟
     // =========================================================
-    int numShots = 10;  // 投放电子的次数，可随意改
-    double z0 = 0.5;    // 假设 0.5 cm 是漂移区
+    int numShots = 30;  // 投放电子的次数，可随意改
+    double z0 = zmax - 1.e-4; // 漂移区最上方，略向下微移以确保处于网格内部
     double t0 = 0.0;    // 初始时间 ns
-    double e0 = 0.1;    // 初始动能 eV
+    double e0 = 1;    // 初始动能 eV
     
     // xy平面内网格宽度
     double dx_cell = (xmax - xmin) / 2.0;
@@ -180,20 +184,31 @@ int main(int argc, char *argv[])
     
     std::cout << "Starting " << numShots << " avalanche simulations with B-field..." << std::endl;
     
+    // 初始化 Garfield++ 随机数种子 (如果你需要每次随机序列不同的话可以放开)
+    // randomEngine.Seed(time(0));
+
     for (int shot = 0; shot < numShots; ++shot) {
-        // 在xy平面内均匀分布投点
-        // 可以改成随机分布或其他分布方式
-        double frac_x = (shot % 3) / 3.0;  // 在 [0, 1) 范围内
-        double frac_y = (shot / 3) / (numShots / 3.0);  // 在 [0, 1) 范围内
-        double x0 = xmin + (xmax - xmin) * (0.3 + 0.4 * frac_x);  // 避开边界
-        double y0 = ymin + (ymax - ymin) * (0.3 + 0.4 * frac_y);  // 避开边界
-        double dz = -1.;  // 初始方向沿负z
+        // 在xy平面内均匀随机分布投点 (避开紧贴周期性边界处，向内收缩 1%)
+        double x0 = xmin + (xmax - xmin) * (0.01 + 0.98 * RndmUniform());
+        double y0 = ymin + (ymax - ymin) * (0.01 + 0.98 * RndmUniform());
         
-        std::cout << "  Shot " << shot + 1 << "/" << numShots << ": (" 
-                  << x0 << ", " << y0 << ", " << z0 << ")" << std::endl;
+        // ==== 生成向下的 2pi 立体角均匀分布方向 ====
+        // cos(theta) 在 [0, 1) 之间均匀分布，theta 是与 -z 轴的夹角
+        double cos_theta = RndmUniform(); 
+        double sin_theta = std::sqrt(1. - cos_theta * cos_theta);
+        // phi 在 [0, 2pi) 之间均匀分布
+        double phi = TwoPi * RndmUniform();
         
-        // 运行模拟
-        aval.AvalancheElectron(x0, y0, z0, t0, e0, 0., 0., dz);
+        double dx = sin_theta * std::cos(phi);
+        double dy = sin_theta * std::sin(phi);
+        double dz = -cos_theta;  // 指向负 z 轴方向
+        
+        std::cout << "  Shot " << shot + 1 << "/" << numShots << ": pos(" 
+                  << x0 << ", " << y0 << ", " << z0 << "), dir(" 
+                  << dx << ", " << dy << ", " << dz << ")" << std::endl;
+        
+        // 运行模拟 (传入带有 2pi 随机出射角度的初始方向 dx, dy, dz)
+        aval.AvalancheElectron(x0, y0, z0, t0, e0, dx, dy, dz);
         
         // 获取此次雪崩的统计
         int ne = 0, ni = 0;
@@ -238,15 +253,15 @@ int main(int argc, char *argv[])
         summaryTree.Fill();
     }
 
-    driftView.Plot();
-    c1->SaveAs("drift_tracks.png");
+    // driftView.Plot();
+    // c1->SaveAs("drift_tracks.png");
 
     endpointTree.Write();
     ionTree.Write();
     summaryTree.Write();
     outFile.Close();
     std::cout << "Saved endpoint data to avalanche_output.root" << std::endl;
-    std::cout << "Saved drift plot to drift_tracks.png" << std::endl;
+    // std::cout << "Saved drift plot to drift_tracks.png" << std::endl;
 
     delete c1;
 
